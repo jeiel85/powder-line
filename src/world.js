@@ -178,6 +178,9 @@ class Spray {
   }
 }
 
+/** 나무를 컬링 단위로 묶는 진행 방향 구간 길이(m) */
+export const TREE_CHUNK = 160;
+
 /** 코스 데이터를 Three.js 씬 오브젝트로 만든다. */
 export function buildWorld(course, quality = 'high') {
   const track = course.track;
@@ -265,36 +268,42 @@ export function buildWorld(course, quality = 'high') {
   group.add(terrain);
 
   // ── 나무 (인스턴싱) ──
-  // 모양이 다른 3종을 번갈아 써서 숲이 복제된 티가 덜 나게 한다
+  // 모양이 다른 3종을 번갈아 써서 숲이 복제된 티가 덜 나게 한다.
+  // 트랙 전체를 한 InstancedMesh에 담으면 바운딩 구가 코스 전체를 덮어 화면 밖·그림자 카메라 밖
+  // 나무까지 매 프레임 그리게 되므로, 진행 방향 구간 × 좌우로 나눠 구간 단위로 컬링되게 한다.
   const trees = course.trees;
   const VARIANTS = 3;
   const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, flatShading: true });
-  const treeMeshes = Array.from({ length: VARIANTS }, (_, v) =>
-    new THREE.InstancedMesh(treeGeometry(track.seed * 7 + v, quality), treeMat, Math.ceil(trees.length / VARIANTS)));
+  const treeGeos = Array.from({ length: VARIANTS }, (_, v) => treeGeometry(track.seed * 7 + v, quality));
   const mtx = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const sc = new THREE.Vector3();
   const tp = new THREE.Vector3();
   const tint = new THREE.Color();
-  const counts = new Array(VARIANTS).fill(0);
   const shade = env.time === 'night' ? 0.55 : 1;
+  const chunks = new Map();
   trees.forEach((t, i) => {
-    const im = treeMeshes[i % VARIANTS];
+    const v = i % VARIANTS;
+    const key = `${Math.floor(t.s / TREE_CHUNK)}:${t.dx < 0 ? 'L' : 'R'}:${v}`;
+    if (!chunks.has(key)) chunks.set(key, { v, items: [] });
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), t.rot);
     sc.set(t.sc, t.sc * (0.88 + (i % 5) * 0.06), t.sc);
-    mtx.compose(tp.set(t.x, t.y, -t.s), q, sc);
-    const n = counts[i % VARIANTS]++;
-    im.setMatrixAt(n, mtx);
-    // 정점 색(눈·잎)에 곱해지는 그루별 밝기·색조 차이
+    // 정점 색(눈·잎)에 곱해지는 그루별 밝기·색조 차이 (rng는 나무 순서대로 호출해 색이 예전과 같다)
     tint.setHSL(0.3 + rng() * 0.1, 0.2, 0.5).multiplyScalar(2 * (0.82 + rng() * 0.18) * shade);
-    im.setColorAt(n, tint);
+    chunks.get(key).items.push({ m: new THREE.Matrix4().compose(tp.set(t.x, t.y, -t.s), q, sc), c: tint.clone() });
   });
-  treeMeshes.forEach((im, v) => {
-    im.count = counts[v];
+  for (const { v, items } of chunks.values()) {
+    const im = new THREE.InstancedMesh(treeGeos[v], treeMat, items.length);
+    items.forEach((it, n) => {
+      im.setMatrixAt(n, it.m);
+      im.setColorAt(n, it.c);
+    });
+    im.name = 'trees';
+    im.computeBoundingSphere();
     im.castShadow = true;
     im.receiveShadow = quality !== 'low';
     group.add(im);
-  });
+  }
 
   // ── 바위 ──
   const rocks = course.rocks;
